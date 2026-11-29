@@ -143,7 +143,7 @@ label.legend-item {
 }
 
 .tooltip {
-    position: absolute;
+    position: fixed;
     background: #34495e;
     color: #ecf0f1;
     padding: 12px 16px;
