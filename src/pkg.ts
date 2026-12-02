@@ -20,31 +20,9 @@ export interface AggregatedDependencies {
 	peer: Record<string, string>;
 }
 
-export async function getPackageInfo(
-	npmPackageName: string,
-): Promise<AggregatedDependencies> {
-	const url = `https://registry.npmjs.org/${npmPackageName}/latest`;
-	let response: Response;
-	try {
-		response = await fetch(url);
-		if (!response.ok) {
-			throw new Error(`HTTP error! status: ${response.status}`);
-		}
-	} catch (e) {
-		throw new Error(
-			`Failed to fetch package info for "${npmPackageName}": ${e}`,
-		);
-	}
-
-	let data: PackageInfo;
-	try {
-		data = await response.json();
-	} catch (e) {
-		throw new Error(
-			`Invalid JSON response for package "${npmPackageName}": ${e}`,
-		);
-	}
-
+export function aggregateDependencies(
+	data: PackageInfo,
+): AggregatedDependencies {
 	const {
 		version,
 		dependencies = {},
@@ -72,4 +50,45 @@ export async function getPackageInfo(
 		opt,
 		peer,
 	};
+}
+
+async function fetchWithRetry(url: string, attempts = 3): Promise<Response> {
+	for (let attempt = 0; ; attempt++) {
+		const response = await fetch(url);
+		const retryable = response.status === 429 || response.status >= 500;
+		if (!retryable || attempt >= attempts - 1) return response;
+
+		const retryAfter = Number(response.headers.get("retry-after"));
+		await new Promise(resolve =>
+			setTimeout(resolve, (retryAfter || 2 ** attempt) * 1000),
+		);
+	}
+}
+
+export async function getPackageInfo(
+	npmPackageName: string,
+): Promise<AggregatedDependencies> {
+	const url = `https://registry.npmjs.org/${npmPackageName}/latest`;
+	let response: Response;
+	try {
+		response = await fetchWithRetry(url);
+		if (!response.ok) {
+			throw new Error(`HTTP error! status: ${response.status}`);
+		}
+	} catch (e) {
+		throw new Error(
+			`Failed to fetch package info for "${npmPackageName}": ${e}`,
+		);
+	}
+
+	let data: PackageInfo;
+	try {
+		data = await response.json();
+	} catch (e) {
+		throw new Error(
+			`Invalid JSON response for package "${npmPackageName}": ${e}`,
+		);
+	}
+
+	return aggregateDependencies(data);
 }

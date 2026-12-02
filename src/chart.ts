@@ -1,4 +1,5 @@
-import { getCache, searchPackages } from "./api";
+import { searchPackages } from "./api";
+import { getCache } from "./cache";
 
 let chart: any;
 declare const Chart: any;
@@ -25,6 +26,7 @@ const packageData: Record<
 		weekly: Record<string, number>;
 		enabled: boolean;
 		hue: number;
+		range: number;
 	}
 > = {};
 const allWeeks: string[] = [];
@@ -109,6 +111,31 @@ function setLoading(loading: boolean) {
 	controlsEl.classList.toggle("disabled", loading);
 }
 
+// api.npmjs.org allows about 20 requests per minute, so keep a small burst and pace the rest
+const downloadBurst = 6;
+const downloadPause = 3500;
+let downloadTokens = downloadBurst;
+let downloadRefillAt = Date.now();
+let pendingDownloads = 0;
+
+function refillDownloadTokens() {
+	const gained = Math.floor((Date.now() - downloadRefillAt) / downloadPause);
+	if (gained <= 0) return;
+	downloadTokens = Math.min(downloadBurst, downloadTokens + gained);
+	downloadRefillAt += gained * downloadPause;
+}
+
+async function waitForDownloadSlot() {
+	for (;;) {
+		refillDownloadTokens();
+		if (downloadTokens > 0) {
+			downloadTokens--;
+			return;
+		}
+		await new Promise(resolve => setTimeout(resolve, 100));
+	}
+}
+
 async function processSinglePackage(
 	fullPkg: string,
 	shouldUpdateChart: boolean,
@@ -118,10 +145,13 @@ async function processSinglePackage(
 		const data = await getCache(
 			`downloads/${range}/${fullPkg}`,
 			async (r: string, pkg: string) => {
+				await waitForDownloadSlot();
 				const resp = await fetch(
 					`https://api.npmjs.org/downloads/range/${r}/${encodeURIComponent(pkg)}`,
 				);
-				if (!resp.ok) return {};
+				if (!resp.ok) {
+					throw new Error(`HTTP error! status: ${resp.status}`);
+				}
 				return await resp.json();
 			},
 			range,
@@ -140,6 +170,7 @@ async function processSinglePackage(
 		});
 
 		const name = removePrefix(fullPkg);
+		packageData[name].range = rangeDays;
 		if (Object.keys(weekly).length === 0) return;
 		packageData[name].weekly = weekly;
 
@@ -180,6 +211,7 @@ function setAll(state: boolean) {
 	hoverPkg = null;
 	updateChart();
 	setUrl();
+	if (state) loadVisible();
 }
 
 function updateDots() {
@@ -320,32 +352,40 @@ function getChartConfig() {
 	};
 }
 
-async function loadDownloads(packagesToLoad: string[], priority: string[]) {
-	const priorityPackages = packagesToLoad.filter(p =>
-		priority.includes(removePrefix(p)),
-	);
-	const otherPackages = packagesToLoad.filter(
-		p => !priority.includes(removePrefix(p)),
-	);
-
-	await Promise.all(priorityPackages.map(p => processSinglePackage(p, true)));
-
-	statusEl.textContent = "Ready!";
-	statusEl.style.color = "#66ff99";
-	setLoading(false);
-
-	for (const pkg of otherPackages) {
-		await processSinglePackage(pkg, false);
+function updateStatus() {
+	if (pendingDownloads > 0) {
+		statusEl.textContent = `Fetching download stats (${pendingDownloads})...`;
+		statusEl.style.color = "";
+		return;
 	}
+	statusEl.textContent = "Ready! Use checkboxes to show/hide packages.";
+	statusEl.style.color = "#66ff99";
+}
+
+async function fetchPackageData(name: string) {
+	if (packageData[name].range === rangeDays) return;
+
+	pendingDownloads++;
+	updateStatus();
+	try {
+		await processSinglePackage(`@wxn0brp/${name}`, true);
+	} finally {
+		pendingDownloads--;
+		updateStatus();
+	}
+}
+
+function loadVisible() {
+	return Promise.all(enabledPackages().map(fetchPackageData));
 }
 
 async function initRange() {
 	setLoading(true);
-	statusEl.textContent = "Fetching download stats...";
-	await loadDownloads(
-		allPackages.map(pkg => `@wxn0brp/${pkg}`),
-		enabledPackages(),
-	);
+	allPackages.forEach(pkg => {
+		packageData[pkg].range = -1;
+	});
+	await loadVisible();
+	setLoading(false);
 }
 
 function buildPackagesList() {
@@ -423,6 +463,7 @@ async function loadData() {
 				weekly: {},
 				enabled: preEnabled.includes(name),
 				hue: 0,
+				range: -1,
 			};
 		});
 		allPackages.sort();
@@ -463,6 +504,7 @@ async function loadData() {
 				hoverPkg = null;
 				updateChart();
 				setUrl();
+				loadVisible();
 			}
 		});
 

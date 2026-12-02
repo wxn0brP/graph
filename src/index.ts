@@ -1,5 +1,4 @@
 import * as d3 from "d3";
-import { clearAllCache } from "./api";
 import {
 	applyLinkFilter,
 	filters,
@@ -50,7 +49,6 @@ svg.call(zoom);
 loadGraph();
 
 d3.select("#refresh").on("click", () => {
-	clearAllCache();
 	loadGraph();
 });
 
